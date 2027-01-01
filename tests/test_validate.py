@@ -1,7 +1,12 @@
-# Copyright (c) 2024-2026, Camptocamp SA
+# Copyright (c) 2024-2027, Camptocamp SA
 # SPDX-License-Identifier: BSD-2-Clause
 
+import json
+from pathlib import Path
+from typing import Any
+
 import pytest
+import requests
 import ruamel.yaml
 import yaml
 
@@ -135,3 +140,67 @@ def test_command_wrong() -> None:
     with pytest.raises(SystemExit) as result:
         jsonschema_validator.main(["tests/wrong.yaml"])
     assert result.value.code == 1, result.value
+
+
+def test_bundled_metaschemas() -> None:
+    """Test."""
+    for uri in (
+        "https://json-schema.org/draft/2020-12/schema",
+        "http://json-schema.org/draft-07/schema#",
+        "http://json-schema.org/draft-07/schema",
+        "https://json-schema.org/draft/2019-09/schema",
+    ):
+        assert uri in jsonschema_validator.BUNDLED_METASCHEMAS, uri
+
+
+def test_command_standard_metaschema_without_network(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Test.
+
+    The standard meta-schemas are bundled, they must not be fetched.
+    """
+
+    def forbidden(*args: object, **kwargs: object) -> Any:
+        raise AssertionError("The standard meta-schemas must not be fetched")
+
+    monkeypatch.setattr(requests, "get", forbidden)
+
+    for schema_uri in (
+        "https://json-schema.org/draft/2020-12/schema",
+        "http://json-schema.org/draft-07/schema#",
+    ):
+        schema_file = tmp_path / "schema.json"
+        schema = {"$schema": schema_uri, "type": "object", "properties": {"test": {"type": "string"}}}
+        schema_file.write_text(json.dumps(schema), encoding="utf-8")
+        jsonschema_validator.main([str(schema_file)])
+
+
+def test_command_unreachable_schema(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """
+    Test.
+
+    The status code is reported to be able to tell an unreachable schema from an invalid file.
+    """
+
+    class Response:
+        ok = False
+        status_code = 403
+
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: Response())
+
+    schema_file = tmp_path / "schema.json"
+    schema_file.write_text(
+        json.dumps({"$schema": "https://example.com/schema.json", "type": "object"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(SystemExit) as result:
+        jsonschema_validator.main([str(schema_file)])
+    assert result.value.code == 2, result.value
+    assert "(HTTP 403)" in capsys.readouterr().out

@@ -1,4 +1,4 @@
-# Copyright (c) 2024-2026, Camptocamp SA
+# Copyright (c) 2024-2027, Camptocamp SA
 # SPDX-License-Identifier: BSD-2-Clause
 
 """Module that offer some useful functions to validate the data against a JSON schema."""
@@ -21,6 +21,56 @@ import ruamel.yaml
 import jsonschema_validator.json_schema
 
 LOG = logging.getLogger(__name__)
+
+
+def _uri_variants(uri: str) -> Iterator[str]:
+    """
+    Build the aliases a meta-schema is referred by.
+
+    The draft 3 to 7 identifiers use the insecure scheme and the draft 7 one has a fragment, while
+    files spell those references in every combination of these, so all the spellings have to
+    resolve to the same bundled document.
+    """
+    yield uri
+
+    without_fragment = uri.split("#", 1)[0]
+    if without_fragment != uri:
+        yield without_fragment
+
+    _, _, rest = without_fragment.partition("://")
+    for scheme in ("https", "http"):
+        for suffix in ("", "#"):
+            candidate = f"{scheme}://{rest}{suffix}"
+            if candidate not in (uri, without_fragment):
+                yield candidate
+
+
+def _bundled_metaschemas() -> dict[str, dict[str, Any]]:
+    """
+    Return the standard meta-schemas, indexed by every URI they are referred by.
+
+    The `jsonschema` package ships those documents, so fetching them from json-schema.org is
+    pointless, and it makes the validation depend on that host being reachable and accepting the
+    request, which fails on the continuous integration workers.
+    """
+    metaschemas: dict[str, dict[str, Any]] = {}
+    for validator_class in (
+        jsonschema.Draft3Validator,
+        jsonschema.Draft4Validator,
+        jsonschema.Draft6Validator,
+        jsonschema.Draft7Validator,
+        jsonschema.Draft201909Validator,
+        jsonschema.Draft202012Validator,
+    ):
+        meta_schema: dict[str, Any] = validator_class.META_SCHEMA
+        schema_id = meta_schema.get("$id")
+        if isinstance(schema_id, str):
+            for uri in _uri_variants(schema_id):
+                metaschemas[uri] = meta_schema
+    return metaschemas
+
+
+BUNDLED_METASCHEMAS = _bundled_metaschemas()
 
 
 def _extend_with_default(
@@ -246,12 +296,16 @@ def validate_file(
         with schema_path.open(encoding="utf-8") as schema_file:
             schema_data = json.load(schema_file)
     else:
-        response = requests.get(schema, timeout=timeout)
-        if not response.ok:
-            print(f"Could not load the schema {schema}")
-            sys.exit(2)
+        bundled = BUNDLED_METASCHEMAS.get(schema)
+        if bundled is not None:
+            schema_data = bundled
+        else:
+            response = requests.get(schema, timeout=timeout)
+            if not response.ok:
+                print(f"Could not load the schema {schema} (HTTP {response.status_code})")
+                sys.exit(2)
 
-        schema_data = response.json()
+            schema_data = response.json()
     results, _ = validate(str(file), data, schema_data)
     if results:
         print(f"Validation errors in {file}:")
