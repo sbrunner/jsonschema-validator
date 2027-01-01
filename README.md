@@ -66,6 +66,10 @@ repos:
           )$
 ```
 
+The standard meta-schemas (draft 3 to draft 2020-12) are taken from the ones shipped by
+`jsonschema`, so validating a file whose `$schema` refers to `json-schema.org` needs no network
+access. Any other remote schema is fetched.
+
 ## Contributing
 
 Install the pre-commit hooks:
